@@ -364,7 +364,6 @@ class VibraCLIP(pl.LightningModule):
                 factor=self.lr_scheduler_factor,
                 patience=self.lr_scheduler_patience,
                 min_lr=1e-6,
-                verbose=True,
             ),
             "monitor": "val_loss",
         }

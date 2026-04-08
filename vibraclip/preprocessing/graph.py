@@ -31,8 +31,10 @@ from torch_geometric.utils import (
 import matplotlib.pyplot as plt
 
 
-types = {"H": 0, "C": 1, "N": 2, "O": 3, "F": 4}
 bonds = {BT.SINGLE: 0, BT.DOUBLE: 1, BT.TRIPLE: 2, BT.AROMATIC: 3}
+
+# Default atom types for the QM9S dataset
+_DEFAULT_ATOM_TYPES = {"H": 0, "C": 1, "N": 2, "O": 3, "F": 4}
 
 
 class QM9Spectra:
@@ -44,6 +46,11 @@ class QM9Spectra:
         data_path     : Path directing to the pickle file with raw data
         db_path       : Path to store the generated lmdb file
         spectra_dim   : To interpolate the IR spectra to a given dimension
+        atom_types    : Dict mapping atom symbol to index. Defaults to QM9S
+                        types {H, C, N, O, F}. Pass a custom dict to support
+                        additional elements (e.g. for ChemBL data).
+                        Molecules containing atoms not in this dict will be
+                        filtered out automatically.
 
     Returns:
         LMDB dataset with graph representations
@@ -54,10 +61,12 @@ class QM9Spectra:
         data_path="",
         db_path="",
         spectra_dim=3501,
+        atom_types=None,
     ):
         self.data_path = data_path
         self.db_path = db_path
         self.spectra_dim = spectra_dim
+        self.atom_types = atom_types if atom_types is not None else _DEFAULT_ATOM_TYPES
 
         # Raw Data
         self.raw_data = self._load_pickle()
@@ -109,6 +118,13 @@ class QM9Spectra:
         for idx, data in self.raw_data.items():
             # Get rdkit mol object
             mol = Chem.MolFromSmiles(data["smile"])
+            if mol is None:
+                # Invalid SMILES - use 0.0 as placeholder; molecule will be
+                # filtered later when _get_graph returns None
+                mol_mass_dict.update({idx: 0.0})
+                pbar_idx += 1
+                pbar.update(1)
+                continue
             # Saturate SMILE with Hs
             mol_hs = Chem.AddHs(mol)
             # Get mass
@@ -147,6 +163,8 @@ class QM9Spectra:
         """Method that returns PyG Data object as graph representation"""
         # Convert SMILE representation to Molecule
         mol = Chem.MolFromSmiles(smiles)
+        if mol is None:
+            return None
         # Saturate SMILE with Hs
         mol_hs = Chem.AddHs(mol)
         # Embed Molecule
@@ -168,7 +186,11 @@ class QM9Spectra:
             sp, sp2, sp3 = [], [], []
             num_hs = []
             for atom in mol_hs.GetAtoms():
-                type_idx.append(types[atom.GetSymbol()])
+                symbol = atom.GetSymbol()
+                if symbol not in self.atom_types:
+                    # Unsupported element — filter out the whole molecule
+                    return None
+                type_idx.append(self.atom_types[symbol])
                 atomic_number.append(atom.GetAtomicNum())
                 aromatic.append(1 if atom.GetIsAromatic() else 0)
                 hybridization = atom.GetHybridization()
@@ -207,7 +229,7 @@ class QM9Spectra:
                 hs[row], col, dim_size=n_atoms, reduce="sum"
             ).tolist()
 
-            x1 = one_hot(torch.tensor(type_idx), num_classes=len(types))
+            x1 = one_hot(torch.tensor(type_idx), num_classes=len(self.atom_types))
             x2 = (
                 torch.tensor(
                     [atomic_number, aromatic, sp, sp2, sp3, num_hs],

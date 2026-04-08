@@ -40,7 +40,7 @@ class LmdbQM9Dataset(InMemoryDataset):
             info="mol_mass_scaler"
         )
         super().__init__(root)
-        self.data, self.slices = torch.load(self.processed_paths[0])
+        self.data, self.slices = torch.load(self.processed_paths[0], weights_only=False)
 
     def _connect_db(self):
         db = lmdb.open(
@@ -64,7 +64,9 @@ class LmdbQM9Dataset(InMemoryDataset):
 
     @property
     def processed_file_names(self):
-        return "data.pt"
+        import os
+        stem = os.path.basename(self.db_path).replace(".lmdb", "")
+        return f"{stem}_data.pt"
 
     def process(self):
         """Method to build a list of data objects, collate and save"""

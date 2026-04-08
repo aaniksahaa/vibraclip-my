@@ -1,0 +1,25 @@
+
+
+python scripts/create_chembl_pickle.py \
+    --data_dir /path/to/chemnet/data/chembl/processed/separate/1 \
+    --output   ./data/chembl_ir_raman.pkl \
+    --fwhm     10.0
+
+
+python create_chembl_lmdb.py
+
+
+# Train (1 epoch, small batch, named run)
+WANDB_MODE=disabled python main_ir_raman.py \
+    --config-name=config_chembl \
+    training.max_epochs=1 \
+    dataset.batch_size=4 \
+    experiment.id=my_run
+
+# Evaluate
+python evaluate.py \
+    --run_name my_run \
+    --db_path  data/chembl_ir_raman.lmdb \
+    --split    test
+
+

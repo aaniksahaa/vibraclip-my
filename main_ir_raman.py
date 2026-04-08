@@ -99,6 +99,7 @@ def train_model(cfg: DictConfig) -> Trainer:
                 dirpath=os.path.join(
                     f"{root_dir}{cfg.paths.checkpoint_path}", cfg.experiment.id
                 ),
+                filename=cfg.experiment.id,
                 save_weights_only=True,
                 mode="min",
                 monitor="val_loss",
