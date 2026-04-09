@@ -2,7 +2,7 @@ experiment:
   id: "vibraclip_chembl"
 
 paths:
-  root_dir: "/home/aaniksahaa/rmn/vibraclip"
+  root_dir: "."
   db_path: "/data/chembl_ir_raman.lmdb"
   checkpoint_path: "/checkpoints"
   pre_trained_path: "/pre_trained"

@@ -1,7 +1,9 @@
 
 
+conda activate vibraclip_gpu
+
 python scripts/create_chembl_pickle.py \
-    --data_dir /path/to/chemnet/data/chembl/processed/separate/1 \
+    --data_dir ~/rmn/chemnet/data/chembl/processed/merged \
     --output   ./data/chembl_ir_raman.pkl \
     --fwhm     10.0
 
@@ -12,7 +14,7 @@ python create_chembl_lmdb.py
 # Train (1 epoch, small batch, named run)
 WANDB_MODE=disabled python main_ir_raman.py \
     --config-name=config_chembl \
-    training.max_epochs=1 \
+    training.max_epochs=100 \
     dataset.batch_size=4 \
     experiment.id=my_run
 

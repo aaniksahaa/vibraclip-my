@@ -39,6 +39,11 @@ CHEMBL_ATOM_TYPES = {
 data_path = "./data/chembl_ir_raman.pkl"
 db_path = "./data/chembl_ir_raman.lmdb"
 
+print(
+    f"Building ChemBL LMDB from {data_path} -> {db_path}",
+    flush=True,
+)
+
 # LMDB generator
 extractor = QM9Spectra(
     data_path=data_path,

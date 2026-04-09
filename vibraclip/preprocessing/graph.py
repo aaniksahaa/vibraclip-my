@@ -5,7 +5,10 @@ This source code is licensed under the MIT license found in the
 LICENSE file in the root directory of this source tree.
 """
 
+from collections import Counter
+import os
 import pickle
+import time
 import lmdb
 from tqdm import tqdm
 
@@ -32,9 +35,19 @@ import matplotlib.pyplot as plt
 
 
 bonds = {BT.SINGLE: 0, BT.DOUBLE: 1, BT.TRIPLE: 2, BT.AROMATIC: 3}
+_FALLBACK_BOND_TYPE = BT.SINGLE
 
 # Default atom types for the QM9S dataset
 _DEFAULT_ATOM_TYPES = {"H": 0, "C": 1, "N": 2, "O": 3, "F": 4}
+
+
+class _NumpyCompatUnpickler(pickle.Unpickler):
+    """Allow NumPy 1.x to read pickles produced under NumPy 2.x internals."""
+
+    def find_class(self, module, name):
+        if module.startswith("numpy._core"):
+            module = module.replace("numpy._core", "numpy.core", 1)
+        return super().find_class(module, name)
 
 
 class QM9Spectra:
@@ -67,25 +80,69 @@ class QM9Spectra:
         self.db_path = db_path
         self.spectra_dim = spectra_dim
         self.atom_types = atom_types if atom_types is not None else _DEFAULT_ATOM_TYPES
+        self.unsupported_bond_type_counts = Counter()
+        self.graph_failure_counts = Counter()
 
         # Raw Data
+        self._log(f"Loading raw data from {self.data_path}")
         self.raw_data = self._load_pickle()
         self.length = len(list(self.raw_data.keys()))
+        self._log(f"Loaded {self.length:,} molecules from pickle")
 
         # Molecular Mass
+        self._log("Starting molecular mass extraction")
         self.mol_mass_dict = self._get_mol_mass_dict()
         self.mol_mass_dict_norm, self.mol_mass_state_dict = self._norm_mass()
+        self._log("Finished molecular mass extraction")
 
         # Transform to Graphs
+        self._log("Starting graph construction")
         self.graph_data, self.filtered_ids = self._transform()
         self.length = len(self.graph_data)
         self.length_filtered = len(self.filtered_ids)
+        self._log(
+            f"Finished graph construction: kept {self.length:,}, "
+            f"filtered {self.length_filtered:,}"
+        )
         print(f"Filtered Graphs: {self.length_filtered}")
+        if self.unsupported_bond_type_counts:
+            fallback_summary = ", ".join(
+                f"{bond_type}={count}"
+                for bond_type, count in sorted(
+                    self.unsupported_bond_type_counts.items()
+                )
+            )
+            print(
+                "Fallback bond encoding applied to unsupported bond types: "
+                f"{fallback_summary}"
+            )
+        if self.graph_failure_counts:
+            failure_summary = ", ".join(
+                f"{reason}={count}"
+                for reason, count in sorted(self.graph_failure_counts.items())
+            )
+            print(f"Filtered graph build failures by reason: {failure_summary}")
+
+    def _log(self, message):
+        """Emit an immediate status message for long preprocessing stages."""
+        print(f"[QM9Spectra] {message}", flush=True)
 
     def _load_pickle(self):
         """Method to load pickle file"""
+        file_size_gb = os.path.getsize(self.data_path) / (1024 ** 3)
+        load_start = time.perf_counter()
+        self._log(f"Unpickling {file_size_gb:.2f} GB file")
         with open(self.data_path, "rb") as p_file:
-            data = pickle.load(p_file)
+            try:
+                data = pickle.load(p_file)
+            except ModuleNotFoundError as exc:
+                if exc.name and exc.name.startswith("numpy._core"):
+                    p_file.seek(0)
+                    data = _NumpyCompatUnpickler(p_file).load()
+                else:
+                    raise
+        load_elapsed = time.perf_counter() - load_start
+        self._log(f"Finished unpickling in {load_elapsed:.1f}s")
         p_file.close()
         return data
 
@@ -159,20 +216,37 @@ class QM9Spectra:
             state_dict,
         )
 
+    def _record_graph_failure(self, reason):
+        """Track why a molecule was filtered during graph construction."""
+        self.graph_failure_counts[reason] += 1
+
+    def _encode_bond_type(self, bond):
+        """Map unsupported RDKit bond types to a safe fallback encoding."""
+        bond_type = bond.GetBondType()
+        if bond_type in bonds:
+            return bonds[bond_type]
+
+        self.unsupported_bond_type_counts[str(bond_type)] += 1
+        return bonds[_FALLBACK_BOND_TYPE]
+
     def _get_graph(self, index, smiles):
         """Method that returns PyG Data object as graph representation"""
-        # Convert SMILE representation to Molecule
-        mol = Chem.MolFromSmiles(smiles)
-        if mol is None:
-            return None
-        # Saturate SMILE with Hs
-        mol_hs = Chem.AddHs(mol)
-        # Embed Molecule
-        has_conf = AllChem.EmbedMolecule(mol_hs, AllChem.ETKDG())
+        try:
+            # Convert SMILE representation to Molecule
+            mol = Chem.MolFromSmiles(smiles)
+            if mol is None:
+                self._record_graph_failure("invalid_smiles")
+                return None
+            # Saturate SMILE with Hs
+            mol_hs = Chem.AddHs(mol)
+            # Embed Molecule
+            has_conf = AllChem.EmbedMolecule(mol_hs, AllChem.ETKDG())
 
-        # Get Conformers and XYZ Positions
-        if has_conf == 0:
-            conf = mol_hs.GetConformers()
+            # Get Conformers and XYZ Positions
+            if has_conf != 0:
+                self._record_graph_failure("embedding_failed")
+                return None
+
             pos = mol_hs.GetConformer().GetPositions()
             pos = torch.tensor(pos, dtype=torch.float)
 
@@ -189,6 +263,7 @@ class QM9Spectra:
                 symbol = atom.GetSymbol()
                 if symbol not in self.atom_types:
                     # Unsupported element — filter out the whole molecule
+                    self._record_graph_failure("unsupported_element")
                     return None
                 type_idx.append(self.atom_types[symbol])
                 atomic_number.append(atom.GetAtomicNum())
@@ -204,9 +279,10 @@ class QM9Spectra:
             row, col, edge_type = [], [], []
             for bond in mol_hs.GetBonds():
                 start, end = bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()
+                bond_type_idx = self._encode_bond_type(bond)
                 row += [start, end]
                 col += [end, start]
-                edge_type += 2 * [bonds[bond.GetBondType()]]
+                edge_type += 2 * [bond_type_idx]
 
             edge_index = torch.tensor([row, col], dtype=torch.long)
             edge_type = torch.tensor(edge_type, dtype=torch.long)
@@ -252,8 +328,8 @@ class QM9Spectra:
             )
 
             return graph
-
-        else:
+        except Exception as exc:
+            self._record_graph_failure(type(exc).__name__)
             return None
 
     def _plot_graph(self, graph):
@@ -279,9 +355,11 @@ class QM9Spectra:
             # Build the graph
             graph = self._get_graph(index=idx, smiles=data["smile"])
             # Check if there are nans inside the spectra
-            has_nans = np.isnan(self.raw_data[idx]["ir_spectra"][1, :]).any()
+            has_nans = np.isnan(self.raw_data[idx]["ir_spectra"][1, :]).any() or np.isnan(
+                self.raw_data[idx]["raman_spectra"][1, :]
+            ).any()
             # Add vibrational spectra to the graph
-            if graph and not has_nans:
+            if graph is not None and not has_nans:
                 # Interpolate IR spectra
                 ir_interp = self._interpolate(arr=data["ir_spectra"][1, :])
                 ir_range_interp = self._interpolate(
@@ -310,6 +388,8 @@ class QM9Spectra:
                 # Append to lists
                 graph_data_list.append(graph)
             else:
+                if graph is not None and has_nans:
+                    self._record_graph_failure("nan_spectra")
                 filtered_ids.append(idx)
             # Progress Bar
             pbar_idx += 1
@@ -318,6 +398,7 @@ class QM9Spectra:
 
     def get_lmdb(self):
         """Method to create the LMDB file with graph data objects"""
+        self._log(f"Writing LMDB to {self.db_path}")
         # Initialize DB
         db = lmdb.open(
             self.db_path,
@@ -347,7 +428,7 @@ class QM9Spectra:
 
         # Save metadata inside LMDB
         txn = db.begin(write=True)
-        txn.put("length".encode("ascii"), pickle.dumps(idx, protocol=-1))
+        txn.put("length".encode("ascii"), pickle.dumps(self.length, protocol=-1))
         txn.put(
             "filtered".encode("ascii"),
             pickle.dumps(self.filtered_ids, protocol=-1),
@@ -361,6 +442,7 @@ class QM9Spectra:
         # Close DB
         db.sync()
         db.close()
+        self._log("Finished LMDB write")
         return
 
     def get_pickle(self):

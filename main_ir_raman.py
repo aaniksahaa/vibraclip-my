@@ -22,6 +22,7 @@ from torch_geometric.data.lightning import LightningDataset
 
 # Datasets
 from vibraclip.datasets.qm9_dataset import LmdbQM9Dataset, get_dataset_splits
+from vibraclip.path_utils import resolve_project_path, resolve_root_dir
 
 # Model and Callbacks
 from vibraclip.models.vibraclip_ir_raman import VibraCLIP
@@ -56,11 +57,14 @@ device = (
 @hydra.main(config_path="./configs", config_name="config")
 def train_model(cfg: DictConfig) -> Trainer:
     # Root dir
-    root_dir = cfg.paths.root_dir
+    root_dir = resolve_root_dir(cfg.paths.root_dir)
+    data_root = os.path.join(root_dir, "data")
+    db_path = resolve_project_path(root_dir, cfg.paths.db_path)
+    checkpoint_root = resolve_project_path(root_dir, cfg.paths.checkpoint_path)
     # Dataset
     dataset = LmdbQM9Dataset(
-        root=f"{cfg.paths.root_dir}/data",
-        db_path=f"{root_dir}{cfg.paths.db_path}",
+        root=data_root,
+        db_path=db_path,
         transform=cfg.dataset.transform,
     )
     # Split dataset into train/val/test
@@ -87,7 +91,7 @@ def train_model(cfg: DictConfig) -> Trainer:
     # Trainer
     trainer = pl.Trainer(
         default_root_dir=os.path.join(
-            f"{root_dir}{cfg.paths.checkpoint_path}", cfg.experiment.id
+            checkpoint_root, cfg.experiment.id
         ),
         accelerator="gpu" if str(device).startswith("cuda") else "cpu",
         devices=1,
@@ -97,7 +101,7 @@ def train_model(cfg: DictConfig) -> Trainer:
         callbacks=[
             ModelCheckpoint(
                 dirpath=os.path.join(
-                    f"{root_dir}{cfg.paths.checkpoint_path}", cfg.experiment.id
+                    checkpoint_root, cfg.experiment.id
                 ),
                 filename=cfg.experiment.id,
                 save_weights_only=True,

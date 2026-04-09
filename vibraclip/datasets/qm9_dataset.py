@@ -5,6 +5,7 @@ This source code is licensed under the MIT license found in the
 LICENSE file in the root directory of this source tree.
 """
 
+import os
 import pickle
 import lmdb
 
@@ -43,6 +44,8 @@ class LmdbQM9Dataset(InMemoryDataset):
         self.data, self.slices = torch.load(self.processed_paths[0], weights_only=False)
 
     def _connect_db(self):
+        if not os.path.exists(self.db_path):
+            raise FileNotFoundError(f"LMDB file not found: {self.db_path}")
         db = lmdb.open(
             str(self.db_path),
             subdir=False,
@@ -64,7 +67,6 @@ class LmdbQM9Dataset(InMemoryDataset):
 
     @property
     def processed_file_names(self):
-        import os
         stem = os.path.basename(self.db_path).replace(".lmdb", "")
         return f"{stem}_data.pt"
 
